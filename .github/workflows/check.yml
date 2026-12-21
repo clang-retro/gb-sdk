@@ -1,0 +1,99 @@
+# Check the SDK: the syntax of the scripts, the generated font, and a
+# build of the sysroot with the tests in the Game Boy core of mGBA.
+#
+# The workflow runs for each pull request and each push to main. A change
+# to the documentation only does not start it.
+name: check
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['CONTRIBUTING.md', 'README.md', 'docs/**', '.docs/**', 'mkdocs.yml', '.github/workflows/docs.yml', '.github/workflows/auto-assign.yml', 'LICENSE*']
+  pull_request:
+    paths-ignore: ['CONTRIBUTING.md', 'README.md', 'docs/**', '.docs/**', 'mkdocs.yml', '.github/workflows/docs.yml', '.github/workflows/auto-assign.yml', 'LICENSE*']
+  workflow_dispatch:
+    inputs:
+      picolibc_ref:
+        description: 'The clang-retro/picolibc branch or tag to build'
+        default: main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PICOLIBC_REF: ${{ inputs.picolibc_ref || 'main' }}
+
+jobs:
+  # Fast checks that need no toolchain.
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Shell syntax
+        run: |
+          sh -n build-sysroot.sh
+          sh -n tests/run-tests.sh
+      - name: Python syntax
+        run: python3 -m py_compile tools/*.py tests/*.py
+      - name: lib/font.c matches the X11 5x8 font
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xfonts-base python3-pil
+          python3 tools/gen-font.py /usr/share/fonts/X11/misc/5x8-ISO8859-1.pcf.gz
+          git diff --exit-code lib/font.c
+      - name: No Nintendo logo in the repository
+        run: |
+          # The logo starts with these bytes; the SDK must never have it.
+          ! grep -rlP '\xCE\xED\x66\x66\xCC\x0D' --exclude-dir=.git .
+
+  # Build the sysroot with the nightly toolchain and run the tests in mGBA.
+  test:
+    needs: lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install meson, ninja, CMake and libmgba
+        run: |
+          pip install meson ninja 'cmake>=3.31'
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libmgba-dev zlib1g-dev
+      - name: Install the clang-retro toolchain
+        run: |
+          curl -fsSL https://clang-retro.github.io/install.sh | sh -s -- -p "$HOME/cr" atari
+          echo "$HOME/cr/bin" >> "$GITHUB_PATH"
+      - name: Get picolibc and the LLVM runtimes
+        run: |
+          git clone --depth 1 --branch "$PICOLIBC_REF" https://github.com/clang-retro/picolibc "$RUNNER_TEMP/picolibc"
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/clang-retro/llvm "$RUNNER_TEMP/llvm"
+          git -C "$RUNNER_TEMP/llvm" sparse-checkout set compiler-rt cmake llvm/cmake
+      - name: Build the sysroot
+        run: |
+          BIN="$HOME/cr/bin" LLVM_SRC="$RUNNER_TEMP/llvm" PICOLIBC_SRC="$RUNNER_TEMP/picolibc" \
+            WORK="$RUNNER_TEMP/build" ./build-sysroot.sh "$HOME/cr/sm83-gb"
+          cp cfg/gb.cfg "$HOME/cr/bin/"
+      - name: Build gb-run
+        run: cc -O2 -Wall -Werror tools/gb-run.c -o "$RUNNER_TEMP/gb-run" -lmgba -lz
+      - name: Run the tests
+        run: |
+          CC="$HOME/cr/bin/clang" CFG="$HOME/cr/bin/gb.cfg" GB_RUN="$RUNNER_TEMP/gb-run" \
+            sh tests/run-tests.sh "$RUNNER_TEMP/tests-out"
+      - name: Keep the ROMs and the screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tests-out
+          path: |
+            ${{ runner.temp }}/tests-out/*.gb
+            ${{ runner.temp }}/tests-out/*.png
+            ${{ runner.temp }}/tests-out/*.log
+          if-no-files-found: ignore
