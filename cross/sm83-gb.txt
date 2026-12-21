@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# Meson cross file: picolibc for the Game Boy (Sharp SM83). picolibc
+# uses the Z80 machine code: its SM83 forms are under __sm83__.
+[binaries]
+c = ['clang', '--target=sm83-none-elf', '-nostdlib']
+ar = 'llvm-ar'
+as = 'clang'
+nm = 'llvm-nm'
+strip = 'llvm-strip'
+
+[host_machine]
+system = 'none'
+cpu_family = 'sm83'
+cpu = 'sm83'
+endian = 'little'
+
+[properties]
+c_args = ['-ffunction-sections', '-fdata-sections', '-Wno-unsupported-floating-point-opt']
+c_link_args = ['-fuse-ld=lld', '-Wno-unused-command-line-argument']
+skip_sanity_check = true

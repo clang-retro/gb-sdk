@@ -1,0 +1,11 @@
+# Never commit Nintendo files: the boot ROM, the logo, or ROMs of games.
+# They cannot be redistributed.
+*.bin
+*.gb
+*.gbc
+*.sav
+*.elf
+/build-gb/
+/tests-out/
+__pycache__/
+/site/
